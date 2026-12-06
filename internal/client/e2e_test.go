@@ -81,7 +81,9 @@ func TestEndToEnd(t *testing.T) {
 		"key E0 false",
 	}
 	deadline = time.Now().Add(3 * time.Second)
-	for fmt.Sprint(rec.snapshot()) != fmt.Sprint(want) {
+	// Queued mouse positions may be collapsed into the newest one, so compare
+	// with runs of consecutive moves reduced to their last position.
+	for fmt.Sprint(collapseMoves(rec.snapshot())) != fmt.Sprint(collapseMoves(want)) {
 		if time.Now().After(deadline) {
 			t.Fatalf("\n got  %v\n want %v", rec.snapshot(), want)
 		}
@@ -211,4 +213,15 @@ func TestClipboardDisabled(t *testing.T) {
 	if pcClip.get() != "" {
 		t.Fatal("clipboard must not be shared when disabled")
 	}
+}
+
+func collapseMoves(in []string) []string {
+	var out []string
+	for i, e := range in {
+		if strings.HasPrefix(e, "move ") && i+1 < len(in) && strings.HasPrefix(in[i+1], "move ") {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
