@@ -35,6 +35,7 @@ type Client struct {
 	done      chan struct{}
 	connected atomic.Bool
 	lastErr   atomic.Value // string
+	rttMs     atomic.Int64 // last measured round trip to the host, 0 = unknown
 }
 
 // Start connects in the background, reconnecting until Stop is called.
@@ -45,6 +46,13 @@ func Start(cfg Config, inj inject.Injector) *Client {
 }
 
 func (c *Client) Connected() bool { return c.connected.Load() }
+
+// LatencyMs is the last measured round trip to the host (0 = unknown).
+func (c *Client) LatencyMs() int { return int(c.rttMs.Load()) }
+
+var clock = time.Now()
+
+func nowMs() int32 { return int32(time.Since(clock).Milliseconds()) }
 
 func (c *Client) LastError() string {
 	s, _ := c.lastErr.Load().(string)
@@ -89,6 +97,7 @@ type session struct {
 	keys    map[uint16]bool
 	buttons map[int]bool
 	conn    *proto.Conn
+	rtt     *atomic.Int64
 	clip    proto.ClipAssembler
 	clipMu  sync.Mutex
 	synced  [32]byte // clipboard content both sides already share
@@ -144,7 +153,7 @@ func (c *Client) runConn(nc net.Conn) error {
 	defer conn.Close()
 
 	scr := c.inj.Screen()
-	s := &session{cfg: c.cfg, inj: c.inj, keys: map[uint16]bool{}, buttons: map[int]bool{}, conn: conn}
+	s := &session{cfg: c.cfg, inj: c.inj, keys: map[uint16]bool{}, buttons: map[int]bool{}, conn: conn, rtt: &c.rttMs}
 	defer s.releaseAll()
 
 	if err := conn.Send(proto.Msg{Type: proto.Hello, X: scr.X, Y: scr.Y, W: scr.W, H: scr.H, Name: c.cfg.ID + "\n" + c.cfg.Name}); err != nil {
@@ -172,7 +181,7 @@ func (c *Client) runConn(nc net.Conn) error {
 			case <-stopped:
 				return
 			case <-t.C:
-				if conn.Send(proto.Msg{Type: proto.Ping}) != nil {
+				if conn.Send(proto.Msg{Type: proto.Ping, X: nowMs()}) != nil {
 					conn.Close()
 					return
 				}
@@ -218,6 +227,14 @@ func (s *session) sendClip() {
 
 func (s *session) apply(m proto.Msg) {
 	switch m.Type {
+	case proto.Ping: // let the host measure latency
+		go s.conn.Send(proto.Msg{Type: proto.Pong, X: m.X})
+		return
+	case proto.Pong:
+		if rtt := nowMs() - m.X; rtt >= 0 && rtt < 60000 && s.rtt != nil {
+			s.rtt.Store(int64(rtt))
+		}
+		return
 	case proto.ClipRequest:
 		go s.sendClip()
 		return

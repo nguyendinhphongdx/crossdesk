@@ -1,6 +1,8 @@
 package server
 
 import (
+	"fmt"
+	"strconv"
 	"testing"
 
 	"crossdesk/internal/capture"
@@ -28,7 +30,7 @@ func newTestServer(t *testing.T, layout map[string]Cell, clients ...*client) (*S
 }
 
 func newClient(id string) *client {
-	return &client{id: id, name: id, out: make(chan proto.Msg, 100), w: 1920, h: 1080}
+	return &client{id: id, name: id, out: make(chan proto.Msg, 100), bulk: make(chan proto.Msg, 100), w: 1920, h: 1080}
 }
 
 func drain(c chan proto.Msg) []proto.Msg {
@@ -146,5 +148,42 @@ func TestInactivePassesEverything(t *testing.T) {
 	s.active = false
 	if s.Handle(capture.Event{Kind: capture.Move, X: 1439.5, DX: 3}) {
 		t.Fatal("inactive server must not swallow")
+	}
+}
+
+func TestWriteLoopCollapsesMovesAndPrioritizesInput(t *testing.T) {
+	out := make(chan proto.Msg, 100)
+	bulk := make(chan proto.Msg, 100)
+	// A stalled network: lots of moves queued, a click in the middle, and a
+	// clipboard transfer waiting.
+	bulk <- proto.Msg{Type: proto.ClipBegin, X: 3}
+	bulk <- proto.Msg{Type: proto.ClipChunk, Name: "abc"}
+	bulk <- proto.Msg{Type: proto.ClipEnd}
+	for i := int32(1); i <= 30; i++ {
+		out <- proto.Msg{Type: proto.MouseMove, X: i}
+	}
+	out <- proto.Msg{Type: proto.MouseButton, Down: true}
+	for i := int32(31); i <= 40; i++ {
+		out <- proto.Msg{Type: proto.MouseMove, X: i}
+	}
+	close(out)
+	close(bulk)
+	var sent []proto.Msg
+	writeLoop(out, bulk, func(m proto.Msg) error { sent = append(sent, m); return nil })
+
+	var got []string
+	for _, m := range sent {
+		switch m.Type {
+		case proto.MouseMove:
+			got = append(got, "move"+strconv.Itoa(int(m.X)))
+		case proto.MouseButton:
+			got = append(got, "click")
+		default:
+			got = append(got, "clip")
+		}
+	}
+	want := "[move30 click move40 clip clip clip]"
+	if fmt.Sprint(got) != want {
+		t.Fatalf("got %v, want %s", got, want)
 	}
 }

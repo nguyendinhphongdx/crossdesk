@@ -41,6 +41,10 @@ const (
 	// LinkBeacon: a discovery beacon (JSON in Name) sent over a manual link
 	// connection instead of UDP broadcast.
 	LinkBeacon Type = 13
+
+	// Pong answers a Ping, echoing its X (the sender's clock in ms) so the
+	// sender can measure the round-trip time. Older peers don't send it.
+	Pong Type = 14
 )
 
 type Msg struct {

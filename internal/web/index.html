@@ -479,6 +479,7 @@ function renderDevices() {
       <div class="info">
         <div class="name">${esc(d.name)}</div>
         <div class="meta">${osName(d.os)}${d.ip ? ' · ' + esc(d.ip) : ''}${d.w ? ' · ' + d.w + '×' + d.h : ''}</div>
+        ${d.latencyMs ? `<div class="meta">Độ trễ mạng: <b style="color:${d.latencyMs > 40 ? 'var(--warn)' : 'var(--ok)'}">${d.latencyMs} ms</b>${d.latencyMs > 40 ? ' — mạng chậm, chuột có thể bị giật' : ''}</div>` : ''}
         <div class="tags">${roleBadges(d)}</div>
         ${canHost ? `<button class="btn" data-host="${esc(d.id)}">Làm máy chủ</button>` : ''}
       </div></div>`;

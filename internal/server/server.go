@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"crossdesk/internal/capture"
@@ -42,9 +43,78 @@ type client struct {
 	id     string
 	name   string
 	conn   *proto.Conn
-	out    chan proto.Msg
+	out    chan proto.Msg // input and control, sent first
+	bulk   chan proto.Msg // clipboard chunks, sent when no input is waiting
 	w, h   int32
 	closed bool
+	rttMs  atomic.Int64 // last measured round trip, 0 = unknown
+}
+
+var clock = time.Now()
+
+// nowMs is a monotonic millisecond clock used for Ping/Pong timing.
+func nowMs() int32 { return int32(time.Since(clock).Milliseconds()) }
+
+// isBulk reports messages that may wait behind input (clipboard data).
+func isBulk(t proto.Type) bool {
+	return t == proto.ClipBegin || t == proto.ClipChunk || t == proto.ClipEnd
+}
+
+// writeLoop sends queued messages. Input goes before clipboard data, and when
+// the network stalls, queued mouse positions are collapsed into the newest
+// one instead of being replayed one by one (which made the cursor lag).
+func writeLoop(out, bulk <-chan proto.Msg, send func(proto.Msg) error) {
+	var pending *proto.Msg
+	for out != nil || bulk != nil || pending != nil {
+		var m proto.Msg
+		if pending != nil {
+			m, pending = *pending, nil
+		} else {
+			var ok bool
+			select {
+			case m, ok = <-out:
+				if !ok {
+					out = nil
+					continue
+				}
+			default:
+				select {
+				case m, ok = <-out:
+					if !ok {
+						out = nil
+						continue
+					}
+				case m, ok = <-bulk:
+					if !ok {
+						bulk = nil
+						continue
+					}
+				}
+			}
+		}
+		if m.Type == proto.MouseMove {
+		collapse:
+			for out != nil {
+				select {
+				case n, ok := <-out:
+					if !ok {
+						out = nil
+						break collapse
+					}
+					if n.Type != proto.MouseMove {
+						pending = &n
+						break collapse
+					}
+					m = n
+				default:
+					break collapse
+				}
+			}
+		}
+		if send(m) != nil {
+			return
+		}
+	}
 }
 
 type dir int
@@ -320,8 +390,12 @@ func (s *Server) send(c *client, m proto.Msg) {
 	if c == nil || c.closed {
 		return
 	}
+	q := c.out
+	if isBulk(m.Type) {
+		q = c.bulk
+	}
 	select {
-	case c.out <- m:
+	case q <- m:
 	default:
 		if s.cfg.Verbose {
 			log.Printf("queue full for %s, dropping %v", c.name, m.Type)
@@ -371,7 +445,7 @@ func (s *Server) handleConn(c net.Conn) {
 		conn.Close()
 		return
 	}
-	cl := &client{id: id, name: name, conn: conn, out: make(chan proto.Msg, 4096), w: hello.W, h: hello.H}
+	cl := &client{id: id, name: name, conn: conn, out: make(chan proto.Msg, 4096), bulk: make(chan proto.Msg, 512), w: hello.W, h: hello.H}
 
 	s.mu.Lock()
 	if !s.active {
@@ -391,14 +465,8 @@ func (s *Server) handleConn(c net.Conn) {
 
 	done := make(chan struct{})
 	go func() {
-		for m := range cl.out {
-			if conn.Send(m) != nil {
-				conn.Close()
-				break
-			}
-		}
-		for range cl.out {
-		}
+		writeLoop(cl.out, cl.bulk, conn.Send)
+		conn.Close()
 	}()
 	go func() {
 		t := time.NewTicker(2 * time.Second)
@@ -409,7 +477,7 @@ func (s *Server) handleConn(c net.Conn) {
 				return
 			case <-t.C:
 				s.mu.Lock()
-				s.send(cl, proto.Msg{Type: proto.Ping})
+				s.send(cl, proto.Msg{Type: proto.Ping, X: nowMs()})
 				s.mu.Unlock()
 			}
 		}
@@ -420,6 +488,18 @@ func (s *Server) handleConn(c net.Conn) {
 		if err != nil {
 			log.Printf("client %q disconnected: %v", name, err)
 			break
+		}
+		switch m.Type {
+		case proto.Ping: // answer so the client can measure latency
+			s.mu.Lock()
+			s.send(cl, proto.Msg{Type: proto.Pong, X: m.X})
+			s.mu.Unlock()
+			continue
+		case proto.Pong:
+			if rtt := nowMs() - m.X; rtt >= 0 && rtt < 60000 {
+				cl.rttMs.Store(int64(rtt))
+			}
+			continue
 		}
 		if kind, data, done, cerr := clip.Feed(m); cerr != nil {
 			log.Printf("clipboard from %q: %v", name, cerr)
@@ -444,6 +524,7 @@ func (s *Server) closeClient(c *client) {
 	if !c.closed {
 		c.closed = true
 		close(c.out)
+		close(c.bulk)
 		c.conn.Close()
 	}
 }
@@ -510,4 +591,17 @@ func (s *Server) gotClip(from *client, content clipboard.Content) {
 	if cur != nil && cur != from {
 		s.pushClip(cur)
 	}
+}
+
+// Latencies returns the last measured round-trip time (ms) per client.
+func (s *Server) Latencies() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]int{}
+	for id, c := range s.clients {
+		if v := c.rttMs.Load(); v > 0 {
+			out[id] = int(v)
+		}
+	}
+	return out
 }

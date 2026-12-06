@@ -382,6 +382,7 @@ type DeviceInfo struct {
 	W         int32        `json:"w"`
 	H         int32        `json:"h"`
 	Cell      *server.Cell `json:"cell,omitempty"`
+	LatencyMs int          `json:"latencyMs,omitempty"`
 }
 
 type Status struct {
@@ -442,6 +443,14 @@ func (a *Agent) Status() Status {
 		st.Links = append(st.Links, info)
 	}
 	st.Devices = append(st.Devices, self)
+	latencies := a.srv.Latencies()
+	hostLatency := 0
+	if a.cli != nil {
+		hostLatency = a.cli.LatencyMs()
+	}
+	if a.revCli != nil && a.revCli.LatencyMs() > 0 {
+		hostLatency = a.revCli.LatencyMs()
+	}
 	for id, p := range a.peers {
 		// Devices gone for a while (e.g. reinstalled with a new ID) are hidden,
 		// unless they still matter: the host or a screen on the layout.
@@ -452,7 +461,11 @@ func (a *Agent) Status() Status {
 		if p.Trusted {
 			role = p.Role
 		}
-		st.Devices = append(st.Devices, DeviceInfo{ID: id, Name: p.Name, OS: p.OS, IP: p.IP.String(), Online: p.online(),
+		lat := latencies[id]
+		if id == sh.Host {
+			lat = hostLatency
+		}
+		st.Devices = append(st.Devices, DeviceInfo{ID: id, LatencyMs: lat, Name: p.Name, OS: p.OS, IP: p.IP.String(), Online: p.online(),
 			Trusted: p.Trusted, Role: role, Connected: p.Connected, W: p.W, H: p.H, Cell: cell(id)})
 	}
 	sort.Slice(st.Devices[1:], func(i, j int) bool { return st.Devices[1+i].Name < st.Devices[1+j].Name })
