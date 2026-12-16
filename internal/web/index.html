@@ -407,8 +407,40 @@ function setHost(id) {
   return api('host', { ID: id }).then(() => { toast(id ? 'Đã chọn máy chủ' : 'Đã dừng chia sẻ'); refresh(); }).catch((e) => toast(e.message));
 }
 
+function latencyHTML(l) {
+  if (!l) return '';
+  const bad = l.slow || l.jittery;
+  return `<div class="meta">Độ trễ mạng: <b style="color:${bad ? 'var(--warn)' : 'var(--ok)'}">${l.median < 1 ? '&lt;1' : l.median} ms</b>${
+    l.jittery ? ` · hay khựng tới ${l.p95} ms` : l.slow ? ' · mạng chậm, chuột có thể bị giật' : ''}</div>`;
+}
+
+// Explains lag and what to do about it. Hidden for this session once closed.
+let netHidden = false;
+function netIssueHTML(i) {
+  const what = i.jittery
+    ? `<b>Mạng tới ${esc(i.peer)} bị khựng:</b> bình thường ${i.median} ms nhưng hay nhảy tới ${i.p95} ms, nên chuột bị giật.`
+    : `<b>Mạng tới ${esc(i.peer)} chậm:</b> độ trễ ${i.median} ms, nên chuột phản hồi trễ.`;
+  const tips = [], btns = [], causes = i.causes || [];
+  if (i.jittery && causes.includes('settings-scan')) {
+    tips.push('Trang Wi-Fi trong System Settings đang chạy và quét sóng liên tục. Hãy thoát System Settings.');
+    btns.push('<button class="btn" data-act="netfix" data-fix="quit-settings">Thoát System Settings</button>');
+  }
+  if (i.jittery && causes.includes('awdl')) {
+    tips.push('Kênh ngầm của AirDrop/Handoff đang mở, có thể làm Wi-Fi nhảy kênh liên tục. Đặt AirDrop thành No One, tắt Handoff và AirPlay Receiver.');
+    btns.push('<button class="btn" data-act="netfix" data-fix="open-airdrop">Mở AirDrop &amp; Handoff</button>');
+  }
+  if (i.wifi === 'yes') tips.push('Cách chắc chắn nhất: cắm dây mạng cho máy này.');
+  else if (i.wifi === 'no') tips.push(`Máy này đang dùng dây mạng, nên hãy kiểm tra Wi-Fi của ${esc(i.peer)}.`);
+  else tips.push('Nếu một trong hai máy dùng Wi-Fi, hãy thử cắm dây mạng.');
+  if (i.peerOS === 'darwin' && i.wifi !== 'yes') tips.push('Mở Crossdesk trên máy Mac kia để xem nguyên nhân cụ thể.');
+  btns.push('<button class="btn" data-act="net-hide">Ẩn</button>');
+  return `<div class="notice warn"><div class="grow">${what}<br>${tips.join('<br>')}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${btns.join('')}</div></div></div>`;
+}
+
 function renderNotices() {
   const n = [];
+  if (st.netIssue && !netHidden && (page === 'overview' || page === 'devices')) n.push(netIssueHTML(st.netIssue));
   if (st.captureError && st.captureError !== 'missing-permission') n.push('<div class="notice bad"><div class="grow">Không bắt được chuột/bàn phím: ' + esc(st.captureError) + '</div></div>');
   if (st.self.role === 'client' && !st.self.connected && page !== 'logs') {
     const host = st.devices.find((d) => d.id === st.host);
@@ -479,7 +511,7 @@ function renderDevices() {
       <div class="info">
         <div class="name">${esc(d.name)}</div>
         <div class="meta">${osName(d.os)}${d.ip ? ' · ' + esc(d.ip) : ''}${d.w ? ' · ' + d.w + '×' + d.h : ''}</div>
-        ${d.latencyMs ? `<div class="meta">Độ trễ mạng: <b style="color:${d.latencyMs > 40 ? 'var(--warn)' : 'var(--ok)'}">${d.latencyMs} ms</b>${d.latencyMs > 40 ? ' — mạng chậm, chuột có thể bị giật' : ''}</div>` : ''}
+        ${latencyHTML(d.latency)}
         <div class="tags">${roleBadges(d)}</div>
         ${canHost ? `<button class="btn" data-host="${esc(d.id)}">Làm máy chủ</button>` : ''}
       </div></div>`;
@@ -699,6 +731,13 @@ document.addEventListener('click', (e) => {
         .then(() => { $('manualInput').value = ''; toast('Đang kết nối tới ' + v + '…'); refresh(); })
         .catch((err) => toast(err.message));
     }
+    case 'net-hide':
+      netHidden = true;
+      return renderNotices();
+    case 'netfix':
+      return api('netfix', { Action: b.dataset.fix })
+        .then(() => toast(b.dataset.fix === 'quit-settings' ? 'Đã thoát System Settings' : 'Đã mở System Settings'))
+        .catch((err) => toast(err.message));
     case 'reconnect':
       b.disabled = true;
       return api('reconnect', { Addr: b.dataset.addr || '' })

@@ -8,11 +8,11 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"crossdesk/internal/capture"
 	"crossdesk/internal/clipboard"
+	"crossdesk/internal/latency"
 	"crossdesk/internal/proto"
 )
 
@@ -47,7 +47,7 @@ type client struct {
 	bulk   chan proto.Msg // clipboard chunks, sent when no input is waiting
 	w, h   int32
 	closed bool
-	rttMs  atomic.Int64 // last measured round trip, 0 = unknown
+	rtt    latency.Tracker
 }
 
 var clock = time.Now()
@@ -469,7 +469,7 @@ func (s *Server) handleConn(c net.Conn) {
 		conn.Close()
 	}()
 	go func() {
-		t := time.NewTicker(2 * time.Second)
+		t := time.NewTicker(latency.PingEvery)
 		defer t.Stop()
 		for {
 			select {
@@ -497,7 +497,7 @@ func (s *Server) handleConn(c net.Conn) {
 			continue
 		case proto.Pong:
 			if rtt := nowMs() - m.X; rtt >= 0 && rtt < 60000 {
-				cl.rttMs.Store(int64(rtt))
+				cl.rtt.Add(int(rtt))
 			}
 			continue
 		}
@@ -593,14 +593,14 @@ func (s *Server) gotClip(from *client, content clipboard.Content) {
 	}
 }
 
-// Latencies returns the last measured round-trip time (ms) per client.
-func (s *Server) Latencies() map[string]int {
+// Latencies returns recent round-trip statistics per client.
+func (s *Server) Latencies() map[string]latency.Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := map[string]int{}
+	out := map[string]latency.Stats{}
 	for id, c := range s.clients {
-		if v := c.rttMs.Load(); v > 0 {
-			out[id] = int(v)
+		if st, ok := c.rtt.Stats(); ok {
+			out[id] = st
 		}
 	}
 	return out

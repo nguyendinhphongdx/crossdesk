@@ -92,13 +92,7 @@ func TestManualLinkOneWayNetwork(t *testing.T) {
 	tick(t, pc, mac)
 
 	eventually(t, "both sides see each other over the link", func() bool {
-		pc.mu.Lock()
-		p := pc.peers["mac"]
-		pc.mu.Unlock()
-		mac.mu.Lock()
-		m := mac.peers["pc"]
-		mac.mu.Unlock()
-		return p != nil && p.Trusted && m != nil && m.Trusted
+		return trusts(pc, "mac") && trusts(mac, "pc")
 	})
 	if st := pc.Status(); len(st.Links) != 1 || st.Links[0].State != "connected" || st.Links[0].Peer != "mac" {
 		t.Fatalf("link status: %+v", st.Links)
@@ -170,4 +164,11 @@ func TestNormalizeAddr(t *testing.T) {
 			t.Errorf("%q should be rejected", bad)
 		}
 	}
+}
+
+func trusts(a *Agent, id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := a.peers[id]
+	return p != nil && p.Trusted
 }

@@ -21,6 +21,7 @@ import (
 	"crossdesk/internal/client"
 	"crossdesk/internal/clipboard"
 	"crossdesk/internal/inject"
+	"crossdesk/internal/latency"
 	"crossdesk/internal/server"
 )
 
@@ -52,6 +53,7 @@ type Agent struct {
 	reversing map[string]bool
 	linkPort  int
 	inputPort int
+	netIssue  *NetIssue
 
 	udp     *net.UDPConn
 	changed chan struct{}
@@ -100,6 +102,7 @@ func (a *Agent) Run() error {
 		go a.listenLinks(lln)
 	}
 	go a.dialLinks()
+	go a.watchNetwork()
 
 	log.Printf("device %s (%s) ready", a.cfg.Name, a.cfg.ID)
 	t := time.NewTicker(time.Second)
@@ -370,19 +373,19 @@ func (a *Agent) startCaptureLocked() {
 // ---- API used by the UI ----
 
 type DeviceInfo struct {
-	ID        string       `json:"id"`
-	Name      string       `json:"name"`
-	OS        string       `json:"os"`
-	IP        string       `json:"ip,omitempty"`
-	Self      bool         `json:"self"`
-	Online    bool         `json:"online"`
-	Trusted   bool         `json:"trusted"`
-	Role      string       `json:"role"`
-	Connected bool         `json:"connected"`
-	W         int32        `json:"w"`
-	H         int32        `json:"h"`
-	Cell      *server.Cell `json:"cell,omitempty"`
-	LatencyMs int          `json:"latencyMs,omitempty"`
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	OS        string         `json:"os"`
+	IP        string         `json:"ip,omitempty"`
+	Self      bool           `json:"self"`
+	Online    bool           `json:"online"`
+	Trusted   bool           `json:"trusted"`
+	Role      string         `json:"role"`
+	Connected bool           `json:"connected"`
+	W         int32          `json:"w"`
+	H         int32          `json:"h"`
+	Cell      *server.Cell   `json:"cell,omitempty"`
+	Latency   *latency.Stats `json:"latency,omitempty"`
 }
 
 type Status struct {
@@ -402,6 +405,7 @@ type Status struct {
 	LocalIPs      []string     `json:"localIPs"`
 	Speed         float64      `json:"speed"`
 	ConnectedToMe []string     `json:"connectedToMe"`
+	NetIssue      *NetIssue    `json:"netIssue,omitempty"`
 }
 
 func (a *Agent) Status() Status {
@@ -443,14 +447,8 @@ func (a *Agent) Status() Status {
 		st.Links = append(st.Links, info)
 	}
 	st.Devices = append(st.Devices, self)
-	latencies := a.srv.Latencies()
-	hostLatency := 0
-	if a.cli != nil {
-		hostLatency = a.cli.LatencyMs()
-	}
-	if a.revCli != nil && a.revCli.LatencyMs() > 0 {
-		hostLatency = a.revCli.LatencyMs()
-	}
+	st.NetIssue = a.netIssue
+	latencies := a.latenciesLocked()
 	for id, p := range a.peers {
 		// Devices gone for a while (e.g. reinstalled with a new ID) are hidden,
 		// unless they still matter: the host or a screen on the layout.
@@ -461,11 +459,11 @@ func (a *Agent) Status() Status {
 		if p.Trusted {
 			role = p.Role
 		}
-		lat := latencies[id]
-		if id == sh.Host {
-			lat = hostLatency
+		var lat *latency.Stats
+		if s, ok := latencies[id]; ok {
+			lat = &s
 		}
-		st.Devices = append(st.Devices, DeviceInfo{ID: id, LatencyMs: lat, Name: p.Name, OS: p.OS, IP: p.IP.String(), Online: p.online(),
+		st.Devices = append(st.Devices, DeviceInfo{ID: id, Latency: lat, Name: p.Name, OS: p.OS, IP: p.IP.String(), Online: p.online(),
 			Trusted: p.Trusted, Role: role, Connected: p.Connected, W: p.W, H: p.H, Cell: cell(id)})
 	}
 	sort.Slice(st.Devices[1:], func(i, j int) bool { return st.Devices[1+i].Name < st.Devices[1+j].Name })

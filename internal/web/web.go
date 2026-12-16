@@ -12,6 +12,7 @@ import (
 
 	"crossdesk/internal/agent"
 	"crossdesk/internal/autostart"
+	"crossdesk/internal/netcheck"
 	"crossdesk/internal/server"
 	"crossdesk/internal/updater"
 )
@@ -157,6 +158,13 @@ func (s *Server) Handler(port string) http.Handler {
 		}
 		s.Agent.SetShareClipboard(b.Enabled)
 		return nil, nil
+	}))
+	mux.HandleFunc("POST /api/netfix", s.api(func(r *http.Request) (any, error) {
+		var b struct{ Action string }
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			return nil, err
+		}
+		return nil, netcheck.Fix(b.Action)
 	}))
 	mux.HandleFunc("POST /api/reconnect", s.api(func(r *http.Request) (any, error) {
 		var b struct{ Addr string }

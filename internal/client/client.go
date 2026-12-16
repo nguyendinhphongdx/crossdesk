@@ -12,6 +12,7 @@ import (
 	"crossdesk/internal/clipboard"
 	"crossdesk/internal/inject"
 	"crossdesk/internal/keymap"
+	"crossdesk/internal/latency"
 	"crossdesk/internal/proto"
 )
 
@@ -35,7 +36,7 @@ type Client struct {
 	done      chan struct{}
 	connected atomic.Bool
 	lastErr   atomic.Value // string
-	rttMs     atomic.Int64 // last measured round trip to the host, 0 = unknown
+	rtt       latency.Tracker
 }
 
 // Start connects in the background, reconnecting until Stop is called.
@@ -47,8 +48,8 @@ func Start(cfg Config, inj inject.Injector) *Client {
 
 func (c *Client) Connected() bool { return c.connected.Load() }
 
-// LatencyMs is the last measured round trip to the host (0 = unknown).
-func (c *Client) LatencyMs() int { return int(c.rttMs.Load()) }
+// Latency returns recent round-trip statistics to the host.
+func (c *Client) Latency() (latency.Stats, bool) { return c.rtt.Stats() }
 
 var clock = time.Now()
 
@@ -97,7 +98,7 @@ type session struct {
 	keys    map[uint16]bool
 	buttons map[int]bool
 	conn    *proto.Conn
-	rtt     *atomic.Int64
+	rtt     *latency.Tracker
 	clip    proto.ClipAssembler
 	clipMu  sync.Mutex
 	synced  [32]byte // clipboard content both sides already share
@@ -153,7 +154,8 @@ func (c *Client) runConn(nc net.Conn) error {
 	defer conn.Close()
 
 	scr := c.inj.Screen()
-	s := &session{cfg: c.cfg, inj: c.inj, keys: map[uint16]bool{}, buttons: map[int]bool{}, conn: conn, rtt: &c.rttMs}
+	c.rtt.Reset()
+	s := &session{cfg: c.cfg, inj: c.inj, keys: map[uint16]bool{}, buttons: map[int]bool{}, conn: conn, rtt: &c.rtt}
 	defer s.releaseAll()
 
 	if err := conn.Send(proto.Msg{Type: proto.Hello, X: scr.X, Y: scr.Y, W: scr.W, H: scr.H, Name: c.cfg.ID + "\n" + c.cfg.Name}); err != nil {
@@ -174,7 +176,7 @@ func (c *Client) runConn(nc net.Conn) error {
 	log.Printf("connected to host %s (screen %dx%d)", c.cfg.Server, scr.W, scr.H)
 
 	go func() {
-		t := time.NewTicker(2 * time.Second)
+		t := time.NewTicker(latency.PingEvery)
 		defer t.Stop()
 		for {
 			select {
@@ -232,7 +234,7 @@ func (s *session) apply(m proto.Msg) {
 		return
 	case proto.Pong:
 		if rtt := nowMs() - m.X; rtt >= 0 && rtt < 60000 && s.rtt != nil {
-			s.rtt.Store(int64(rtt))
+			s.rtt.Add(int(rtt))
 		}
 		return
 	case proto.ClipRequest:
